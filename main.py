@@ -1,10 +1,15 @@
-"""成语谜盒 main.py（个性化版原型，基于已验证的汉字谜盒修复版）。
+"""成语谜盒 main.py
 
-和课程版拉开区别的三处个性化改动（其余结构与 3 处修复保持原样）：
-  改动 A：游戏主题从猜单个汉字换成猜成语，SYSTEM_PROMPT 换成成语规则。
-  改动 B：ChatRequest 新增 difficulty 字段（easy/normal/hard，带默认值 normal），
-          chat() 按难度拼提示词，旧前端不传这个字段也不会报错。
-  改动 C：会话文件新增 difficulty 字段，记录本局最近一次用的难度。
+我做的一个猜成语小游戏的后端，FastAPI + DeepSeek。AI 按难度出成语谜，
+用户猜，AI 判对错、给提示。每一局是一个会话，记录存在 sessions/ 的
+JSON 文件里。
+
+几个设计决定：
+  - 三档难度（easy / normal / hard）：ChatRequest 里有 difficulty 字段，
+    默认 normal，chat() 按难度给提示词加一句出题要求。
+  - 会话文件里记着本局用的难度，刷新页面还能知道这一局是什么难度。
+  - 会话编号带随机后缀，同一秒开两局也不会撞车；编号先做格式检查
+    再拼文件路径，挡住 "../" 这类跳出 sessions 文件夹的写法。
 
 阅读方法：先看每段标题知道这段在干什么，再看代码细节。
 程序运行分两段时间：
@@ -15,7 +20,7 @@
 # ============================================================
 # 第 1 段 import：把后面要用的工具先拿进来
 # import 只是拿工具，这一段不会真的处理用户请求。
-# 修复 1 需要 secrets 生成随机后缀；修复 2 需要 re 做格式检查。
+# secrets 用来给会话编号加随机后缀；re 用来检查编号格式。
 # ============================================================
 import os
 import json
@@ -59,19 +64,20 @@ if not os.path.exists("sessions"):
     os.mkdir("sessions")
 
 # ============================================================
-# 第 5 段 两个小工具函数：生成会话编号、拼会话文件路径（含修复 1、2）
+# 第 5 段 两个小工具函数：生成会话编号、拼会话文件路径
 # def 只是定义函数，定义时函数体不会执行；以后被调用时才执行。
 #
-# 修复 1：generate_session_id 原来只用当前时间拼编号，例如 2026-12-09_15-51-06。
-# 同一秒创建两个会话，编号会一模一样，后一个文件会覆盖前一个。
-# 现在在时间后面加一段随机十六进制后缀，例如 2026-12-10_13-40-01_a1b2c3，
-# 同一秒开两局也会得到不同编号。随机后缀由 secrets 生成，不容易被猜到。
+# 会话编号为什么长这样：
+# 光用时间拼编号（例如 2026-12-09_15-51-06）有个问题：同一秒创建两个
+# 会话，编号一模一样，后一个文件会覆盖前一个。所以在时间后面加一段
+# 随机十六进制后缀，例如 2026-12-10_13-40-01_a1b2c3，同一秒开两局
+# 也是不同编号。随机后缀由 secrets 生成，不容易被猜到。
 #
-# 修复 2：get_session_file_name 原来直接把 session_id 拼进路径。
-# 如果前端传来 "../secret"，就会得到 "sessions/../secret.json"，
-# 也就是跳出了 sessions 文件夹，能读写外面的文件。
-# 现在先检查格式：只允许字母、数字、下划线、短横线。
-# "../secret" 里有 "." 和 "/"，检查不通过，函数直接报错，路径根本不会拼出来。
+# 拼文件路径之前先检查编号格式：只允许字母、数字、下划线、短横线。
+# 如果直接把编号拼进路径，前端传来 "../secret" 就会得到
+# "sessions/../secret.json"，跳出 sessions 文件夹去读写外面的文件。
+# "../secret" 里有 "." 和 "/"，格式检查不通过，函数直接报错，
+# 路径根本不会拼出来。
 # ============================================================
 SAFE_SESSION_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -96,7 +102,7 @@ def get_session_file_name(session_id):
 # 它只是一段很长的文字，不是程序逻辑。Python 只是把它存进变量。
 # 每次和 AI 对话时，这段文字都会作为第一条消息发给 DeepSeek，
 # 告诉它：你只玩猜成语、怎么出题、怎么判对错、回复要简短。
-# 改动 A 就是换这段文字的主题；改动 B 的难度对照表紧跟在这段文字后面。
+# 紧跟在这段文字后面的，是三档难度的出题要求对照表。
 # ============================================================
 SYSTEM_PROMPT = """
 # 角色定义
@@ -140,7 +146,7 @@ SYSTEM_PROMPT = """
 - 坐在井底看天，以为天只有井口大 = 坐井观天
 """
 
-# 改动 B（上半）：难度对照表。字典的键是前端传来的 difficulty 值，
+# 难度对照表。字典的键是前端传来的 difficulty 值，
 # 值是拼到 SYSTEM_PROMPT 后面的那一句出题要求。
 # chat() 里用 DIFFICULTY_PROMPTS[request.difficulty] 取值，
 # 例如 request.difficulty 是 "hard"，取到的就是困难档那句话。
@@ -175,8 +181,8 @@ class ApiResponse(BaseModel):
 class ChatRequest(BaseModel):
     session_id: str
     message: str
-    # 改动 B（下半）：新增 difficulty 字段，= "normal" 是默认值。
-    # 前端传了就用传来的值；旧前端没传这个字段时自动填 "normal"，不会报 422。
+    # difficulty 是本局难度，= "normal" 是默认值。
+    # 前端传了就用传来的值；没传这个字段时自动填 "normal"，不会报 422。
     # 只能填 easy / normal / hard，填错的值会在 chat() 里被拦下返回 400。
     difficulty: str = "normal"
 
@@ -196,7 +202,7 @@ def root():
 # 第 10 段 路由：新建一局会话 POST /api/sessions
 # 用户打开页面后，前端会先调用这个接口，拿到一个新的 session_id。
 # 步骤：生成编号 -> 准备空的会话数据 -> 写成 JSON 文件 -> 把编号返回给前端。
-# 修复 1 后，编号多了随机后缀，写出的文件名例如：
+# 编号带随机后缀，写出的文件名例如：
 #   sessions/2026-12-10_13-40-01_a1b2c3.json
 # 文件内容是：
 #   {"current_session": "2026-12-10_13-40-01_a1b2c3", "difficulty": "normal", "messages": []}
@@ -209,7 +215,7 @@ def create_session() -> ApiResponse:
 
     session_data = {
         "current_session": session_id,
-        # 改动 C：会话文件里先记一个默认难度 normal，
+        # 会话文件里先记一个默认难度 normal，
         # 之后每次聊天 chat() 会把它更新成本次请求带的难度。
         "difficulty": "normal",
         "messages": []
@@ -239,10 +245,10 @@ def chat(request: ChatRequest) -> ApiResponse:
     logging.info(f"与AI交互: {request.session_id} : {request.message}")
 
     # 步骤 1：按编号找到这一局的 JSON 文件，读出之前的聊天记录。
-    # 修复 2：get_session_file_name 先检查编号格式。
+    # get_session_file_name 先检查编号格式。
     # 例如 request.session_id 是 "../secret"，检查不通过会抛 ValueError，
     # 下面接住它，返回 400 和具体原因，而不是让程序去碰 sessions 外面的文件。
-    # 修复 3：编号合法但文件不存在时（例如编号写错、会话被删了），
+    # 编号合法但文件不存在时（例如编号写错、会话被删了），
     # 先检查再返回 404 和一句能看懂的话，而不是让 open 抛异常变成 500。
     try:
         session_path = get_session_file_name(request.session_id)
@@ -256,7 +262,7 @@ def chat(request: ChatRequest) -> ApiResponse:
     with open(session_path, "r", encoding="utf-8") as f:
         session_data = json.load(f)
 
-    # 步骤 2（个性化新增）：先检查难度填得对不对，再拼说明书。
+    # 步骤 2：先检查难度填得对不对，再拼说明书。
     # request.difficulty 只能是 easy / normal / hard 三个值之一，
     # 字典 DIFFICULTY_PROMPTS 里没有这个键，就说明前端填错了，返回 400 并说明原因，
     # 这时不会调用 AI，也不会把这句话写进聊天历史。
@@ -299,7 +305,7 @@ def chat(request: ChatRequest) -> ApiResponse:
     messages.pop(0)
     messages.append({"role": "assistant", "content": ai_response})
     session_data["messages"] = messages
-    # 改动 C：把本次用的难度记回会话文件，前端刷新后能知道这一局现在是什么难度。
+    # 把本次用的难度记回会话文件，前端刷新后能知道这一局现在是什么难度。
     session_data["difficulty"] = request.difficulty
     logging.info(f"更新后的会话信息: {session_data}")
 
@@ -336,7 +342,7 @@ def get_sessions() -> ApiResponse:
 # 例如请求 /api/sessions/2026-12-10_13-40-01_a1b2c3，
 # 这里的 session_id 就等于 "2026-12-10_13-40-01_a1b2c3"。
 # 作用：打开那个 JSON 文件，把整局记录返回给前端显示。
-# 这里也用了修复 2 和修复 3：先校验编号，再检查文件在不在，
+# 这里同样先校验编号、再检查文件在不在，
 # 所以查看不存在的会话会得到 404，而不是 500。
 # ============================================================
 @app.get("/api/sessions/{session_id}")

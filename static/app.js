@@ -309,7 +309,7 @@ function renderMessages() {
         elements.chatMessages.innerHTML = `
             <div class="empty-state">
                 <div class="empty-state-icon">🪄</div>
-                <div class="empty-state-text">开始汉字谜盒挑战吧~</div>
+                <div class="empty-state-text">开始成语谜盒挑战吧~</div>
             </div>
         `;
         return;
